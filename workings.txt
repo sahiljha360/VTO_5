@@ -1,0 +1,297 @@
+# Web AR T-Shirt Try-On — Project README
+
+This README captures **everything we discussed**, including:
+
+* What we are trying to build
+* Why we are building it in stages
+* What has already been created
+* What approaches exist for AR try-on
+* How this web prototype fits into the big picture
+* How to run, extend, and migrate it
+* The roadmap from web → full native AR (Snapchat-style)
+
+You can use this README as your **project guide**, **development manual**, and **reference document** as you continue building.
+
+---
+
+# 🎯 1. Project Goal
+
+Build a **live virtual T-shirt/Shirt try-on system**, starting with a **web-based prototype** and later expanding into a **native AR (Unity/ARFoundation) app** similar to Snapchat’s AR try-on experience.
+
+The system should:
+
+* Show a **shirt overlay** on a user in real time
+* Track body (shoulders/neck) in live video
+* Warp the shirt to match the body
+* Support future advanced features (TPS warp, cloth physics, depth-based occlusion)
+* Integrate with a backend that can generate **high-quality photorealistic stills** using TryOnDiffusion or similar models
+
+---
+
+# 🌐 2. Why Start With the Web Version
+
+We chose to build a **web prototype first** because it is:
+
+* **Faster to develop** (HTML/JS, no app builds)
+* **Easier to demo** (runs in browser)
+* **Great for early testing** (pose tracking, UI, warp logic)
+* **Portable** (can reuse assets and math in native later)
+
+This web version is an **MVP preview**, not final AR.
+You can improve it gradually or migrate it later.
+
+---
+
+# 🧠 3. Approaches to Build a Try-On System
+
+We discussed **three major ways** try-on systems are built in the real world.
+
+## **A. Image-based AI Try-On (Diffusion / VITON / CP-VTON)**
+
+* Produces *photorealistic still images*
+* Slow (0.5–3 seconds per image)
+* Not suitable for *real-time AR*
+* Examples: VITON-HD, TryOnDiffusion
+
+Used as a **post-capture enhancement**.
+
+## **B. 2D Web AR (Pose Tracking + Warping)** — *our current focus*
+
+* Real-time (25–30 FPS)
+* Works in web browsers
+* Uses 2D image warping + segmentation
+* Light, cross-platform
+
+Examples: lighter e-commerce try-ons, Instagram filters.
+
+## **C. 3D Native AR (Unity + ARKit/ARCore)** — *Snapchat-style*
+
+* Most realistic and immersive
+* Supports depth, occlusion, real lighting, cloth physics
+* Requires 3D garment models
+* Runs on iOS/Android
+
+This is the **long-term goal**.
+
+---
+
+# 🏗️ 4. What We Have Built So Far
+
+## ✔️ **A fully working web AR starter app**
+
+In `web-ar-tryon-starter.html` you now have:
+
+* Live camera feed via WebRTC
+* MediaPipe Pose for detecting **shoulders + neck**
+* Real-time warp of a user-uploaded shirt PNG
+* Basic overlay + affine transform
+* Snapshot button
+* A POST method to send the current frame to a backend (`/api/tryon`)
+* Clean code with comments
+* Fixed instantiation errors (`Pose.Pose` → `Pose`)
+
+This creates a usable interactive demo.
+
+---
+
+# 🔧 5. How to Run the Web Prototype (VS Code)
+
+### **Option 1: VS Code + Live Server extension (recommended)**
+
+1. Install VS Code
+2. Install the “Live Server” extension
+3. Open the folder with your HTML file
+4. Right-click → **Open with Live Server**
+5. Allow camera access when browser asks
+
+### **Option 2: Python local server**
+
+```bash
+python -m http.server 8000
+```
+
+Go to:
+
+```
+http://localhost:8000/web-ar-tryon-starter.html
+```
+
+### **Option 3: Node.js static server**
+
+```bash
+npm install -g serve
+serve .
+```
+
+---
+
+# 🧱 6. What’s Missing / What to Implement Next (Web Roadmap)
+
+To move from a basic overlay to a more realistic system, implement these next:
+
+## **🔹 Phase 1 — Improve Visual Quality (High Priority)**
+
+* **Segmentation mask** to hide shirt behind arms/hands
+* **TPS warping** (Thin-Plate Spline) for smoother shape matching
+* **Landmark smoothing** (reduce jitter)
+* **Brightness/contrast adjustment** (match scene lighting)
+
+## **🔹 Phase 2 — Bind to Server for Better Photos**
+
+* A Flask/FastAPI backend endpoint `/api/tryon`
+* Call your **TryOnDiffusion** model for photoreal still images
+* Return base64 to browser
+
+## **🔹 Phase 3 — Better Garment Assets**
+
+* Standardize PNG shirts with alpha masks
+* Store metadata: anchor points, scale, offsets
+
+## **🔹 Phase 4 — Cross-device optimization**
+
+* Tune performance for mid-range phones
+* Lower pose inference resolution (256–384px)
+
+---
+
+# 📱 7. Migrating Later to a Native AR App
+
+You **do not** need to start over.
+Many parts can be reused.
+
+## What you can reuse:
+
+* Shirt textures
+* Anchor definitions
+* Preprocessing logic
+* Server snapshot API
+* Diffusion models
+* Transformation math (affine/TPS)
+* Any glTF/FBX assets
+
+## What you will rebuild:
+
+* Rendering pipeline (Unity/Unreal instead of Three.js/Canvas)
+* Real-time physics (cloth simulation)
+* Better tracking (using ARKit/ARCore)
+* Depth-based occlusion
+* Light estimation
+
+## Target stack:
+
+* **Unity + ARFoundation** for iOS + Android
+* **Obi Cloth** or **Unity Cloth** for garment drape
+* **ARKit Body Tracking** for skeleton
+* **ARCore Depth + Occlusion** on Android
+
+This is how Snapchat-style try-on is done.
+
+---
+
+# 🤖 8. Why Objective "Snapchat-like AR" Is Hard — and Still Achievable
+
+We analyzed Snapchat’s pipeline:
+
+* Proprietary body tracking models
+* GPU cloth simulation
+* LiDAR/depth occlusion
+* Environmental lighting
+* Optimized C++ rendering engine
+
+It is hard because:
+
+* Needs tight GPU integration
+* Needs 3D garment meshes + cloth physics
+* Many ML models must run at 30–60 FPS
+
+But USING **Unity + ARKit/ARCore** makes ~80% of it achievable without Snapchat’s proprietary tech.
+
+---
+
+# 🧩 9. Architecture of the Full Hybrid System
+
+```
+[Web App] ——→ Live 2D Preview
+           \——→ Snapshot API → [Diffusion Model Server]
+                                       |
+                                       ↓
+                           Photorealistic Still Output
+
+[Native App Later]
+   └→ Unity + ARFoundation (Real-time AR)
+       ├→ 3D garment mesh
+       ├→ Physics
+       ├→ Depth occlusion
+       ├→ Light estimation
+       └→ Optional: same Diffusion server
+```
+
+---
+
+# 🛠️ 10. Model Conversion Cheatsheet (Web → Native)
+
+Convert pose/segmentation models from TF.js → TF SavedModel → ONNX → CoreML/TFLite.
+
+Commands included directly inside the HTML code as comments.
+
+This allows reuse in:
+
+* iOS (CoreML)
+* Android (TFLite)
+* Unity (Barracuda / ONNX Runtime)
+
+---
+
+# 🚀 11. Full Roadmap (Summary)
+
+## **Phase 1 — Web MVP (DONE)**
+
+* Webcam → Pose → Affine warp → Shirt overlay
+* Snapshot endpoint for server
+
+## **Phase 2 — Better Web Experience (NEXT)**
+
+* Add segmentation
+* Add TPS warp
+* Add smoothing
+* Add brightness adaptation
+
+## **Phase 3 — Server Try-On (Image-based AI)**
+
+* Integrate TryOnDiffusion for photoreal images
+* Add options for Nova/Kling
+
+## **Phase 4 — Asset Preparation**
+
+* Create glTF/FBX cloth assets
+* Rig anchors
+
+## **Phase 5 — Native App Migration (Unity)**
+
+* ARFoundation setup
+* Skeleton tracking
+* Cloth physics (Obi Cloth)
+* Depth-based occlusion
+* UI polish
+
+---
+
+# 📬 12. Conclusion
+
+This README summarizes the entire plan from:
+
+* What we want to build
+* Why we are building it in stages
+* What has been implemented already
+* What comes next
+* How we eventually reach Snapchat-level try-on
+
+You can now continue development **directly from your terminal**, using this README as your guide.
+
+If you want, I can add:
+
+* A `server.py` template for snapshot → TryOnDiffusion
+* A `/garment-metadata.json` spec
+* A proper project folder structure for you to clone
+
+Just tell me!
