@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Web AR T‑Shirt Try‑On — Starter</title>
+  <style>
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial}
+    #app{display:flex;gap:12px;padding:12px}
+    #videoWrap{position:relative;width:640px;max-width:60vw}
+    video, canvas{width:100%;height:auto;display:block;border-radius:8px}
+    #ui{flex:1;min-width:260px}
+    .btn{padding:8px 12px;background:#2563eb;color:white;border-radius:6px;border:none;cursor:pointer}
+    .muted{color:#666;font-size:13px}
+    #shirtPreview{max-width:200px}
+    label{display:block;margin-top:8px}
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="videoWrap">
+      <video id="input_video" autoplay playsinline></video>
+      <canvas id="output_canvas"></canvas>
+    </div>
+    <div id="ui">
+      <h2>Web AR T‑Shirt Try‑On (Starter)</h2>
+      <p class="muted">Simple realtime demo: webcam → pose landmarks → 3‑point affine warp of a shirt texture anchored to shoulders+neck.</p>
+
+      <label>Upload shirt texture (PNG with transparent background)</label>
+      <input id="shirtFile" type="file" accept="image/*" />
+      <div style="margin-top:8px">
+        <img id="shirtPreview" src="" alt="shirt preview" />
+      </div>
+
+      <label>Controls</label>
+      <button id="snapBtn" class="btn">Snapshot (send to server)</button>
+      <p class="muted">Snapshot posts the current composited image to a server endpoint (see README section below).</p>
+
+      <label>Options</label>
+      <div>
+        <input id="useSeg" type="checkbox" checked /> <label for="useSeg" style="display:inline">Use segmentation for simple occlusion (if supported)</label>
+      </div>
+
+      <hr />
+      <h3>Notes</h3>
+      <ul class="muted">
+        <li>Prototype uses a <strong>3‑point affine warp</strong> (shoulders + neck) — gives a fast, plausible fit for many T‑shirts. For more realistic drape, replace with TPS or 3D cloth in native.</li>
+        <li>Design assets as <code>glTF</code>/FBX for later Unity migration; keep anchor keys: <code>left_shoulder</code>, <code>right_shoulder</code>, <code>neck</code>.</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- MediaPipe and new TPS library -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose@latest/pose.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@latest/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils@latest/control_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils@latest/drawing_utils.js" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/thin-plate-spline@0.0.1/dist/tps.js"></script>
+
+  <script>
+  // ---- Web AR T-Shirt Try-On with TPS Warping ----
+  
+  const videoElement = document.getElementById('input_video');
+  const canvasElement = document.getElementById('output_canvas');
+  const canvasCtx = canvasElement.getContext('2d');
+  const shirtFileInput = document.getElementById('shirtFile');
+  const shirtPreview = document.getElementById('shirtPreview');
+  const snapBtn = document.getElementById('snapBtn');
+  const useSegCheckbox = document.getElementById('useSeg');
+
+  let smoothedLandmarks = null;
+  const smoothingFactor = 0.5;
+  let shirtBrightness = 128;
+
+  let shirtImg = new Image();
+  shirtImg.crossOrigin = 'anonymous';
+  shirtImg.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+  shirtImg.onload = () => shirtPreview.src = shirtImg.src;
+
+  function calculateAverageBrightness(imageData) {
+    const data = imageData.data;
+    let sum = 0; let count = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] > 100) {
+        sum += (data[i] + data[i+1] + data[i+2]) / 3;
+        count++;
+      }
+    }
+    return count > 0 ? sum / count : 128;
+  }
+
+  shirtFileInput.addEventListener('change', (ev) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    shirtImg = new Image(); shirtImg.crossOrigin = 'anonymous'; shirtImg.src = url;
+    shirtImg.onload = () => {
+      shirtPreview.src = url;
+      const tempCanvas = document.createElement('canvas');
+      const tempCtx = tempCanvas.getContext('2d');
+      tempCanvas.width = shirtImg.width;
+      tempCanvas.height = shirtImg.height;
+      tempCtx.drawImage(shirtImg, 0, 0);
+      const data = tempCtx.getImageData(0, 0, shirtImg.width, shirtImg.height);
+      shirtBrightness = calculateAverageBrightness(data);
+    };
+  });
+
+  function computeBodyAnchors(landmarks, width, height) {
+    const l = (i) => landmarks[i];
+    const leftShoulder = l(11), rightShoulder = l(12), leftHip = l(23), rightHip = l(24), nose = l(0);
+    if (!leftShoulder || !rightShoulder || !leftHip || !rightHip || !nose) return null;
+
+    const anchors = {
+        leftShoulder: {x: leftShoulder.x * width, y: leftShoulder.y * height},
+        rightShoulder: {x: rightShoulder.x * width, y: rightShoulder.y * height},
+        leftHip: {x: leftHip.x * width, y: leftHip.y * height},
+        rightHip: {x: rightHip.x * width, y: rightHip.y * height},
+    };
+    anchors.leftTorso = { x: anchors.leftShoulder.x, y: (anchors.leftShoulder.y + anchors.leftHip.y) / 2 };
+    anchors.rightTorso = { x: anchors.rightShoulder.x, y: (anchors.rightShoulder.y + anchors.rightHip.y) / 2 };
+    const N = {x: nose.x * width, y: nose.y * height};
+    anchors.neck = { x: (anchors.leftShoulder.x + anchors.rightShoulder.x) / 2, y: Math.min((anchors.leftShoulder.y + anchors.rightShoulder.y) / 2 + 0.08 * height, N.y + 0.15 * height) };
+    return anchors;
+  }
+  
+  function getAffineTransform(src, dst) {
+    const M = [], b = [];
+    for (let i=0;i<3;i++){
+      const [x,y] = [src[i].x, src[i].y];
+      M.push([x, y, 1, 0, 0, 0]); b.push(dst[i].x);
+      M.push([0, 0, 0, x, y, 1]); b.push(dst[i].y);
+    }
+    const A = M.map(r => r.map(v => v));
+    const B = b.map(v => v);
+    const n = 6;
+    for (let i=0;i<n;i++){
+      let maxr = i;
+      for (let r=i+1;r<n;r++) if (Math.abs(A[r][i])>Math.abs(A[maxr][i])) maxr = r;
+      if (maxr!==i){ [A[i],A[maxr]]=[A[maxr],A[i]]; [B[i],B[maxr]]=[B[maxr],B[i]]; }
+      const piv = A[i][i] || 1e-12;
+      for (let j=i;j<n;j++) A[i][j] /= piv; B[i]/=piv;
+      for (let r=0;r<n;r++) if (r!==i){ const factor=A[r][i]; for (let c=i;c<n;c++) A[r][c]-=factor*A[i][c]; B[r]-=factor*B[i]; }
+    }
+    return B;
+  }
+
+  function applyAffineToContext(ctx, coeffs) {
+    ctx.setTransform(coeffs[0], coeffs[3], coeffs[1], coeffs[4], coeffs[2], coeffs[5]);
+  }
+
+  function drawWarpedTriangle(ctx, img, s0, s1, s2, d0, d1, d2) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(d0[0], d0[1]);
+    ctx.lineTo(d1[0], d1[1]);
+    ctx.lineTo(d2[0], d2[1]);
+    ctx.closePath();
+    ctx.clip();
+    const coeffs = getAffineTransform([{x:s0[0],y:s0[1]}, {x:s1[0],y:s1[1]}, {x:s2[0],y:s2[1]}], [{x:d0[0],y:d0[1]}, {x:d1[0],y:d1[1]}, {x:d2[0],y:d2[1]}]);
+    applyAffineToContext(ctx, coeffs);
+    ctx.drawImage(img, 0, 0);
+    ctx.restore();
+  }
+
+  function drawWarpedImage(ctx, img, srcPoints, dstPoints, gridResolution = 10) {
+    if (typeof tps === 'undefined' || !tps.tps_transform) {
+      const coeffs = getAffineTransform(srcPoints.slice(0,3), dstPoints.slice(0,3));
+      ctx.save();
+      applyAffineToContext(ctx, coeffs);
+      ctx.drawImage(img, 0, 0);
+      ctx.restore();
+      return;
+    }
+    const transform = tps.tps_transform(srcPoints.map(p=>[p.x,p.y]), dstPoints.map(p=>[p.x,p.y]), 0.01);
+    const gridX = gridResolution;
+    const gridY = Math.round(gridResolution * img.height / img.width);
+    const srcVertices = [];
+    for (let i = 0; i <= gridX; i++) {
+      for (let j = 0; j <= gridY; j++) {
+        srcVertices.push([i * img.width / gridX, j * img.height / gridY]);
+      }
+    }
+    const dstVertices = transform(srcVertices);
+    for (let i = 0; i < gridX; i++) {
+      for (let j = 0; j < gridY; j++) {
+        const i00 = i * (gridY + 1) + j, i10 = (i + 1) * (gridY + 1) + j, i01 = i * (gridY + 1) + j + 1, i11 = (i + 1) * (gridY + 1) + j + 1;
+        drawWarpedTriangle(ctx, img, srcVertices[i00], srcVertices[i10], srcVertices[i01], dstVertices[i00], dstVertices[i10], dstVertices[i01]);
+        drawWarpedTriangle(ctx, img, srcVertices[i11], srcVertices[i01], srcVertices[i10], dstVertices[i11], dstVertices[i01], dstVertices[i10]);
+      }
+    }
+  }
+
+  const pose = new Pose({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/pose@latest/${file}` });
+  pose.setOptions({ modelComplexity: 1, smoothLandmarks: true, enableSegmentation: true, smoothSegmentation: true, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+  pose.onResults(onPoseResults);
+
+  const camera = new Camera(videoElement, { onFrame: async () => await pose.send({image: videoElement}), width: 640, height: 480 });
+  camera.start();
+
+  function onPoseResults(results) {
+    const w = videoElement.videoWidth || 640, h = videoElement.videoHeight || 480;
+    canvasElement.width = w; canvasElement.height = h;
+    canvasCtx.save();
+    canvasCtx.clearRect(0,0,w,h);
+
+    if (results.poseLandmarks) {
+      if (smoothedLandmarks) {
+        for (let i = 0; i < results.poseLandmarks.length; i++) {
+          const newLm = results.poseLandmarks[i], oldLm = smoothedLandmarks[i];
+          newLm.x = smoothingFactor * newLm.x + (1 - smoothingFactor) * oldLm.x;
+          newLm.y = smoothingFactor * newLm.y + (1 - smoothingFactor) * oldLm.y;
+          newLm.z = smoothingFactor * newLm.z + (1 - smoothingFactor) * oldLm.z;
+        }
+      }
+      smoothedLandmarks = results.poseLandmarks.map(lm => ({...lm}));
+    } else {
+      smoothedLandmarks = null;
+    }
+
+    canvasCtx.drawImage(results.image, 0, 0, w, h);
+
+    if (useSegCheckbox.checked && results.segmentationMask) {
+      if (results.poseLandmarks && shirtImg && shirtImg.complete) {
+        const anchors = computeBodyAnchors(results.poseLandmarks, w, h);
+        if (anchors) {
+          const roiX = Math.min(anchors.neck.x, anchors.leftShoulder.x, anchors.rightShoulder.x);
+          const roiY = Math.min(anchors.neck.y, anchors.leftShoulder.y, anchors.rightShoulder.y);
+          const roiW = Math.max(anchors.neck.x, anchors.leftShoulder.x, anchors.rightShoulder.x) - roiX;
+          const roiH = Math.max(anchors.neck.y, anchors.leftShoulder.y, anchors.rightShoulder.y) - roiY;
+          let sceneBrightness = 128;
+          if (roiW > 0 && roiH > 0) {
+            sceneBrightness = calculateAverageBrightness(canvasCtx.getImageData(roiX, roiY, roiW, roiH));
+          }
+          const brightnessAdjust = Math.max(0.5, Math.min(2.5, sceneBrightness / (shirtBrightness || 128)));
+          
+          const sw = shirtImg.width, sh = shirtImg.height;
+          const srcPoints = [{x:0.23*sw,y:0.40*sh},{x:0.77*sw,y:0.40*sh},{x:0.20*sw,y:0.95*sh},{x:0.80*sw,y:0.95*sh},{x:0.15*sw,y:0.65*sh},{x:0.85*sw,y:0.65*sh},{x:0.50*sw,y:0.18*sh}];
+          const dstPoints = [anchors.leftShoulder,anchors.rightShoulder,anchors.leftHip,anchors.rightHip,anchors.leftTorso,anchors.rightTorso,anchors.neck];
+
+          canvasCtx.save();
+          canvasCtx.filter = `brightness(${brightnessAdjust})`;
+          drawWarpedImage(canvasCtx, shirtImg, srcPoints, dstPoints);
+          canvasCtx.restore();
+        }
+      }
+      canvasCtx.globalCompositeOperation = 'destination-in';
+      canvasCtx.drawImage(results.segmentationMask, 0, 0, w, h);
+      canvasCtx.globalCompositeOperation = 'destination-over';
+      canvasCtx.drawImage(results.image, 0, 0, w, h);
+    } else {
+      // Fallback for old logic
+    }
+    canvasCtx.restore();
+  }
+
+  snapBtn.addEventListener('click', async () => {
+    const dataUrl = canvasElement.toDataURL('image/png');
+    try {
+      const resp = await fetch('/api/tryon', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ image: dataUrl }) });
+      if (!resp.ok) throw new Error('server error');
+      const j = await resp.json();
+      if (j.image_base64) {
+        const img = new Image(); img.src = 'data:image/png;base64,'+j.image_base64;
+        const w = window.open('about:blank'); w.document.write('<img src="'+img.src+'" />');
+      }
+    } catch (e) { alert('Snapshot upload failed: '+e.message); }
+  });
+  </script>
+</body>
+</html>

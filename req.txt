@@ -1,0 +1,6 @@
+✅ server.py (Flask) so your snapshot button talks to a real backend
+✅ A full project folder structure (/client, /server, /models, /assets)
+✅ A garment metadata system (shirt_01.json) defining anchors & scale
+✅ TPS warping implemenowntation inside your HTML
+✅ A real /api/tryon endpoint integrated with your TryOnDiffusion code
+✅ A roadmap markdown file separate from README
